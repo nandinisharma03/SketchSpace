@@ -18,6 +18,35 @@ const cursorsEl = document.getElementById('cursors');
 const usersEl = document.getElementById('users');
 const colorEl = document.getElementById('color');
 const sizeEl = document.getElementById('size');
+const paletteEl = document.getElementById('palette');
+
+// --- Color palette: reliable click-to-pick swatches (works even when the
+// browser's native color picker popup fails to open, e.g. in some VMs/remote desktops) ---
+const PRESET_COLORS = ['#222222', '#e63946', '#f4a261', '#2a9d8f', '#264653', '#4363d8', '#9b5de5', '#ffffff'];
+let currentColor = PRESET_COLORS[0];
+
+PRESET_COLORS.forEach((c) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'swatch' + (c === currentColor ? ' active' : '');
+  b.style.background = c;
+  b.style.borderColor = c === '#ffffff' ? '#ccc' : 'transparent';
+  b.title = c;
+  b.onclick = () => setColor(c, b);
+  paletteEl.appendChild(b);
+});
+
+function setColor(c, btn) {
+  currentColor = c;
+  colorEl.value = c;
+  erasing = false;
+  document.getElementById('eraser').textContent = 'Eraser';
+  paletteEl.querySelectorAll('.swatch').forEach((s) => s.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+// Native picker still works as a fallback for a custom color
+colorEl.addEventListener('input', () => setColor(colorEl.value, null));
 
 // --- Room id comes from the URL (?room=abc). If missing, create one. ---
 const params = new URLSearchParams(location.search);
@@ -76,7 +105,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (!drawing) return;
   const seg = {
     strokeId, x0: last.x, y0: last.y, x1: p.x, y1: p.y,
-    color: erasing ? '#ffffff' : colorEl.value,
+    color: erasing ? '#ffffff' : currentColor,
     size: erasing ? +sizeEl.value * 3 : +sizeEl.value,
   };
   drawSegment(seg);          // draw instantly on my screen
@@ -96,6 +125,53 @@ function sendCursor(p) {
   socket.emit('cursor', { x: p.x / canvas.width, y: p.y / canvas.height });
 }
 
+// --- Stage 3: roles ---
+const viewerBanner = document.getElementById('viewerBanner');
+const ownerPanel = document.getElementById('ownerPanel');
+const memberListEl = document.getElementById('memberList');
+const drawTools = ['eraser', 'undo', 'clear'].map((id) => document.getElementById(id));
+let myRole = 'editor';
+
+function applyRoleUI() {
+  const locked = myRole === 'viewer';
+  canvas.style.pointerEvents = locked ? 'none' : 'auto';
+  viewerBanner.hidden = !locked;
+  drawTools.forEach((b) => (b.disabled = locked));
+  paletteEl.querySelectorAll('.swatch').forEach((s) => (s.disabled = locked));
+  colorEl.disabled = locked;
+  sizeEl.disabled = locked;
+  ownerPanel.hidden = myRole !== 'owner';
+}
+
+socket.on('role-changed', ({ role }) => {
+  myRole = role;
+  applyRoleUI();
+});
+
+function renderMembers(list) {
+  if (myRole !== 'owner') return;
+  memberListEl.innerHTML = '';
+  list.forEach((u) => {
+    if (u.id === socket.id) return; // owner doesn't change their own role
+    const row = document.createElement('div');
+    row.className = 'member-row';
+    const label = document.createElement('span');
+    label.textContent = u.name;
+    row.appendChild(label);
+    const select = document.createElement('select');
+    ['editor', 'viewer'].forEach((r) => {
+      const opt = document.createElement('option');
+      opt.value = r;
+      opt.textContent = r;
+      if (r === u.role) opt.selected = true;
+      select.appendChild(opt);
+    });
+    select.onchange = () => socket.emit('set-role', { targetUserId: u.userId, role: select.value });
+    row.appendChild(select);
+    memberListEl.appendChild(row);
+  });
+}
+
 // --- Toolbar ---
 document.getElementById('eraser').onclick = (e) => {
   erasing = !erasing;
@@ -109,9 +185,14 @@ document.getElementById('copy').onclick = () => {
 };
 
 // --- Socket events ---
-socket.on('init', ({ segments }) => redrawAll(segments));
+socket.on('init', ({ segments, me }) => {
+  redrawAll(segments);
+  myRole = me.role;
+  applyRoleUI();
+});
 socket.on('draw', drawSegment);
 socket.on('redraw', redrawAll);
+socket.on('room-error', (msg) => alert(msg));
 
 socket.on('users', (list) => {
   usersEl.innerHTML = '';
@@ -119,9 +200,12 @@ socket.on('users', (list) => {
     const b = document.createElement('span');
     b.className = 'badge';
     b.style.background = u.color;
-    b.textContent = u.name + (u.id === socket.id ? ' (you)' : '');
+    const you = u.id === socket.id;
+    b.textContent = u.name + (you ? ' (you)' : '') + (u.role !== 'editor' ? ` · ${u.role}` : '');
     usersEl.appendChild(b);
+    if (you) { myRole = u.role; applyRoleUI(); }
   });
+  renderMembers(list);
 });
 
 const cursorEls = new Map();

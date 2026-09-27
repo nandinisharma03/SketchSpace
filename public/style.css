@@ -9,6 +9,10 @@ button { padding: 8px 14px; border: 0; border-radius: 8px; background: #4363d8; 
 button:hover { background: #3450b0; }
 header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 16px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
 .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.palette { display: flex; gap: 6px; align-items: center; }
+.swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.swatch.active { border-color: #4363d8; box-shadow: 0 0 0 2px #fff, 0 0 0 3px #4363d8; }
+input[type=color] { width: 30px; height: 30px; padding: 0; border: 1px solid #ccc; border-radius: 6px; cursor: pointer; }
 #users { display: flex; gap: 6px; }
 .badge { padding: 4px 10px; border-radius: 999px; color: #fff; font-size: 12px; }
 #stage { position: relative; max-width: 1200px; margin: 16px auto; background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,.15); touch-action: none; }
@@ -30,3 +34,12 @@ canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
 button.ghost { background: transparent; color: #4363d8; border: 1px solid #4363d8; }
 button.ghost:hover { background: #eef1fc; }
 button:disabled { opacity: .6; cursor: not-allowed; }
+
+/* ---- Stage 3: roles ---- */
+#viewerBanner { background: #fff3cd; color: #7a5c00; text-align: center; padding: 6px; font-size: 14px; }
+#viewerBanner[hidden] { display: none; }
+#ownerPanel[hidden] { display: none; }
+#memberList { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.member-row { display: flex; align-items: center; gap: 6px; background: #f4f5fb; padding: 4px 8px; border-radius: 8px; font-size: 13px; }
+.member-row select { border: 1px solid #ccc; border-radius: 6px; padding: 2px 4px; font-size: 12px; }
+.role-tag { font-size: 11px; opacity: .7; }

@@ -6,6 +6,7 @@ const { Server } = require('socket.io');
 const connectDB = require('./config/db');
 const authRoutes = require('./routes/auth');
 const { verifyToken } = require('./middleware/auth');
+const Room = require('./models/Room');
 
 if (!process.env.JWT_SECRET) {
   console.error('JWT_SECRET missing. Copy .env.example to .env and fill it in.');
@@ -31,40 +32,85 @@ io.use((socket, next) => {
   }
 });
 
-// In-memory board state (Stage 3 will move this to MongoDB)
-const rooms = new Map();
+// ---- Live cache: rooms currently open, backed by MongoDB ----
+// cache: code -> { dbId, doc, segments, dirty, users: Map(socketId -> {name, userId, color, role}) }
+const cache = new Map();
 const MAX_SEGMENTS = 50000;
 const COLORS = ['#e6194B', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#008080', '#9A6324', '#800000'];
 
-function getRoom(id) {
-  if (!rooms.has(id)) rooms.set(id, { segments: [], users: new Map() });
-  return rooms.get(id);
+function usersList(entry) {
+  return [...entry.users.entries()].map(([id, u]) => ({ id, name: u.name, color: u.color, role: u.role, userId: u.userId }));
 }
-function usersList(room) {
-  return [...room.users.entries()].map(([id, u]) => ({ id, name: u.name, color: u.color }));
+
+// Load a room from the cache, or from MongoDB, creating it (owner = joiningUserId) if it doesn't exist yet.
+async function loadRoom(code, joiningUserId) {
+  let entry = cache.get(code);
+  if (!entry) {
+    let doc = await Room.findOne({ code });
+    if (!doc) {
+      doc = await Room.create({ code, members: [{ user: joiningUserId, role: 'owner' }] });
+    }
+    entry = { dbId: doc._id, doc, segments: doc.segments.map((s) => s.toObject()), dirty: false, users: new Map() };
+    cache.set(code, entry);
+  }
+  return entry;
 }
+
+function roleOf(doc, userId) {
+  const m = doc.members.find((m) => String(m.user) === String(userId));
+  return m ? m.role : null;
+}
+
+// New visitors who aren't already a member join as 'editor'
+async function ensureMembership(entry, userId) {
+  let role = roleOf(entry.doc, userId);
+  if (!role) {
+    entry.doc.members.push({ user: userId, role: 'editor' });
+    await entry.doc.save();
+    role = 'editor';
+  }
+  return role;
+}
+
+async function flush(code) {
+  const entry = cache.get(code);
+  if (!entry || !entry.dirty) return;
+  entry.dirty = false;
+  await Room.updateOne({ _id: entry.dbId }, { segments: entry.segments });
+}
+
+// Periodically save boards that changed, so a crash doesn't lose recent drawing
+setInterval(() => {
+  for (const code of cache.keys()) flush(code).catch((e) => console.error('flush error', e));
+}, 4000);
 
 io.on('connection', (socket) => {
-  let roomId = null;
+  let roomCode = null;
 
-  socket.on('join-room', ({ roomId: rid }) => {
-    rid = String(rid || '').trim().slice(0, 30);
-    if (!rid) return;
-    roomId = rid;
-    socket.join(roomId);
+  socket.on('join-room', async ({ roomId }) => {
+    try {
+      roomCode = String(roomId || '').trim().slice(0, 30);
+      if (!roomCode) return;
+      const entry = await loadRoom(roomCode, socket.user.id);
+      const role = await ensureMembership(entry, socket.user.id);
 
-    const room = getRoom(roomId);
-    const color = COLORS[room.users.size % COLORS.length];
-    // Name now comes from the verified token, not from the client
-    room.users.set(socket.id, { name: socket.user.name, userId: socket.user.id, color });
+      socket.join(roomCode);
+      const color = COLORS[entry.users.size % COLORS.length];
+      entry.users.set(socket.id, { name: socket.user.name, userId: socket.user.id, color, role });
+      socket.role = role;
 
-    socket.emit('init', { segments: room.segments, me: { id: socket.id, color } });
-    io.to(roomId).emit('users', usersList(room));
+      socket.emit('init', { segments: entry.segments, me: { id: socket.id, color, role } });
+      io.to(roomCode).emit('users', usersList(entry));
+    } catch (err) {
+      console.error('join-room error', err);
+      socket.emit('room-error', 'Could not open that room.');
+    }
   });
 
   socket.on('draw', (seg) => {
-    if (!roomId) return;
-    const room = getRoom(roomId);
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry || socket.role === 'viewer') return; // server-side permission check
     const clean = {
       strokeId: String(seg.strokeId),
       x0: +seg.x0, y0: +seg.y0, x1: +seg.x1, y1: +seg.y1,
@@ -72,43 +118,82 @@ io.on('connection', (socket) => {
       size: Math.min(Math.max(+seg.size || 3, 1), 40),
       userId: socket.id,
     };
-    if (room.segments.length < MAX_SEGMENTS) room.segments.push(clean);
-    socket.to(roomId).emit('draw', clean);
+    if (entry.segments.length < MAX_SEGMENTS) entry.segments.push(clean);
+    entry.dirty = true;
+    socket.to(roomCode).emit('draw', clean);
   });
 
   socket.on('cursor', ({ x, y }) => {
-    if (!roomId) return;
-    const u = getRoom(roomId).users.get(socket.id);
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    const u = entry && entry.users.get(socket.id);
     if (!u) return;
-    socket.to(roomId).volatile.emit('cursor', { id: socket.id, name: u.name, color: u.color, x, y });
+    socket.to(roomCode).volatile.emit('cursor', { id: socket.id, name: u.name, color: u.color, x, y });
   });
 
-  socket.on('undo', () => {
-    if (!roomId) return;
-    const room = getRoom(roomId);
-    for (let i = room.segments.length - 1; i >= 0; i--) {
-      if (room.segments[i].userId === socket.id) {
-        const lastStroke = room.segments[i].strokeId;
-        room.segments = room.segments.filter((s) => s.strokeId !== lastStroke);
+  socket.on('undo', async () => {
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry || socket.role === 'viewer') return;
+    for (let i = entry.segments.length - 1; i >= 0; i--) {
+      if (entry.segments[i].userId === socket.id) {
+        const lastStroke = entry.segments[i].strokeId;
+        entry.segments = entry.segments.filter((s) => s.strokeId !== lastStroke);
         break;
       }
     }
-    io.to(roomId).emit('redraw', room.segments);
+    entry.dirty = true;
+    await flush(roomCode);
+    io.to(roomCode).emit('redraw', entry.segments);
   });
 
-  socket.on('clear', () => {
-    if (!roomId) return;
-    getRoom(roomId).segments = [];
-    io.to(roomId).emit('redraw', []);
+  socket.on('clear', async () => {
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry || socket.role === 'viewer') return;
+    entry.segments = [];
+    entry.dirty = true;
+    await flush(roomCode);
+    io.to(roomCode).emit('redraw', []);
   });
 
-  socket.on('disconnect', () => {
-    if (!roomId) return;
-    const room = getRoom(roomId);
-    room.users.delete(socket.id);
-    io.to(roomId).emit('cursor-left', socket.id);
-    io.to(roomId).emit('users', usersList(room));
-    if (room.users.size === 0) rooms.delete(roomId);
+  // Owner changes another member's role. targetUserId is the Mongo user id (stable),
+  // not the socket id, so it keeps working across reconnects.
+  socket.on('set-role', async ({ targetUserId, role }) => {
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry || socket.role !== 'owner') return;
+    if (!['editor', 'viewer'].includes(role)) return;
+    if (String(targetUserId) === String(socket.user.id)) return; // can't change your own (owner) role
+
+    const m = entry.doc.members.find((m) => String(m.user) === String(targetUserId));
+    if (!m) return;
+    m.role = role;
+    await entry.doc.save();
+
+    for (const [sid, u] of entry.users.entries()) {
+      if (String(u.userId) === String(targetUserId)) {
+        u.role = role;
+        entry.users.set(sid, u);
+        const targetSocket = io.sockets.sockets.get(sid);
+        if (targetSocket) targetSocket.role = role; // must update the live socket, not just the cache entry
+        io.to(sid).emit('role-changed', { role });
+      }
+    }
+    io.to(roomCode).emit('users', usersList(entry));
+  });
+
+  socket.on('disconnect', async () => {
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry) return;
+    entry.users.delete(socket.id);
+    io.to(roomCode).emit('cursor-left', socket.id);
+    io.to(roomCode).emit('users', usersList(entry));
+    if (entry.users.size === 0) {
+      await flush(roomCode).catch((e) => console.error('flush on empty error', e));
+      cache.delete(roomCode); // free memory once everyone has left
+    }
   });
 });
 
