@@ -1,0 +1,10 @@
+node_modules
+client/node_modules
+client/dist
+.git
+.github
+.env
+*.md
+test
+Dockerfile
+docker-compose.yml

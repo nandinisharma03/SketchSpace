@@ -1,6 +1,11 @@
 const mongoose = require('mongoose');
+const dns = require('dns');
 
-require('dns').setServers(['8.8.8.8', '1.1.1.1']); // some networks block SRV lookups; use public DNS
+// Some networks block the DNS SRV lookups that mongodb+srv:// needs.
+// If you see "querySrv ECONNREFUSED", set DNS_SERVERS=8.8.8.8,1.1.1.1 in .env
+if (process.env.DNS_SERVERS) {
+  dns.setServers(process.env.DNS_SERVERS.split(',').map((s) => s.trim()).filter(Boolean));
+}
 
 async function connectDB() {
   if (!process.env.MONGO_URI) {

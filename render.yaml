@@ -1,0 +1,13 @@
+# Optional "Blueprint" for Render: New + > Blueprint, pick this repo.
+# You still paste MONGO_URI yourself (it contains your password, so it is not stored in git).
+services:
+  - type: web
+    name: sketchspace
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true

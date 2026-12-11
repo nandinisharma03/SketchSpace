@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 const connectDB = require('./config/db');
 const authRoutes = require('./routes/auth');
 const { verifyToken } = require('./middleware/auth');
+const mongoose = require('mongoose');
 const Room = require('./models/Room');
 
 if (!process.env.JWT_SECRET) {
@@ -14,11 +15,24 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
+if (process.env.NODE_ENV === 'production' && process.env.JWT_SECRET.length < 16) {
+  console.error('JWT_SECRET is too short for production. Use at least 16 random characters.');
+  process.exit(1);
+}
+
 const app = express();
+// Behind a hosting proxy (Render, Heroku...) the real client IP is in X-Forwarded-For.
+// Needed so rate limiting counts each visitor separately instead of the proxy as one user.
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server);
 
 app.use(express.json());
+
+// Used by Docker / hosting platforms to check the app is alive
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'up' : 'down', uptime: Math.round(process.uptime()) });
+});
 app.use('/api/auth', authRoutes);
 
 // ---- Serve the React build (client/dist) ----
@@ -95,7 +109,7 @@ async function flush(code) {
 // Periodically save boards that changed, so a crash doesn't lose recent drawing
 setInterval(() => {
   for (const code of cache.keys()) flush(code).catch((e) => console.error('flush error', e));
-}, 4000);
+}, 4000).unref();
 
 io.on('connection', (socket) => {
   let roomCode = null;
@@ -253,3 +267,17 @@ connectDB().then(() => {
   }
   server.listen(PORT, () => console.log(`SketchSpace running at http://localhost:${PORT}`));
 });
+
+// Hosting platforms send SIGTERM on every deploy/restart: save all open boards first
+async function shutdown(signal) {
+  console.log(`${signal} received, saving open boards...`);
+  try {
+    await Promise.all([...cache.keys()].map((code) => flush(code)));
+  } catch (err) {
+    console.error('Error while saving on shutdown', err);
+  }
+  process.exit(0);
+}
+['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => shutdown(sig)));
+
+module.exports = { app, server, io }; // exported for tests

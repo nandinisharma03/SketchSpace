@@ -1,13 +1,14 @@
 {
   "name": "sketchspace",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "description": "Real-time collaborative whiteboard (React + TypeScript, Node, Socket.io, MongoDB)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "dev:client": "npm --prefix client run dev",
-    "build": "npm --prefix client install && npm --prefix client run build"
+    "build": "npm --prefix client install && npm --prefix client run build",
+    "test": "node --test test/server.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -17,5 +18,11 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.5.1",
     "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.7.5"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

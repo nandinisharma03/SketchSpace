@@ -1,0 +1,25 @@
+# Runs the whole app + a local MongoDB with one command:
+#   docker compose up --build
+# Then open http://localhost:3000
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      MONGO_URI: mongodb://mongo:27017/sketchspace
+      # Read from your .env file (docker compose loads it automatically)
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your .env file}
+    depends_on:
+      - mongo
+
+volumes:
+  mongo-data:
