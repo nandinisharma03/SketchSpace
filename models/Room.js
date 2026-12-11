@@ -11,6 +11,17 @@ const segmentSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const messageSchema = new mongoose.Schema(
+  {
+    id: String,
+    userId: String,
+    name: String,
+    text: String,
+    at: Number,
+  },
+  { _id: false }
+);
+
 const memberSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -25,6 +36,7 @@ const roomSchema = new mongoose.Schema(
     name: { type: String, default: 'Untitled board' },
     segments: { type: [segmentSchema], default: [] },
     members: { type: [memberSchema], default: [] },
+    messages: { type: [messageSchema], default: [] }, // last 100 chat messages
   },
   { timestamps: true }
 );

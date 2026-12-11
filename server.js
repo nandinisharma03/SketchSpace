@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const http = require('http');
 const path = require('path');
+const fs = require('fs');
 const { Server } = require('socket.io');
 const connectDB = require('./config/db');
 const authRoutes = require('./routes/auth');
@@ -19,7 +20,10 @@ const io = new Server(server);
 
 app.use(express.json());
 app.use('/api/auth', authRoutes);
-app.use(express.static(path.join(__dirname, 'public')));
+
+// ---- Serve the React build (client/dist) ----
+const clientDist = path.join(__dirname, 'client', 'dist');
+app.use(express.static(clientDist));
 
 // ---- Socket auth: reject connections without a valid JWT ----
 io.use((socket, next) => {
@@ -33,9 +37,11 @@ io.use((socket, next) => {
 });
 
 // ---- Live cache: rooms currently open, backed by MongoDB ----
-// cache: code -> { dbId, doc, segments, dirty, users: Map(socketId -> {name, userId, color, role}) }
+// cache: code -> { dbId, doc, segments, messages, dirty, users: Map(socketId -> {name, userId, color, role}) }
 const cache = new Map();
 const MAX_SEGMENTS = 50000;
+const MAX_MESSAGES = 100;
+const plain = (x) => (x && typeof x.toObject === 'function' ? x.toObject() : x);
 const COLORS = ['#e6194B', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#008080', '#9A6324', '#800000'];
 
 function usersList(entry) {
@@ -50,7 +56,14 @@ async function loadRoom(code, joiningUserId) {
     if (!doc) {
       doc = await Room.create({ code, members: [{ user: joiningUserId, role: 'owner' }] });
     }
-    entry = { dbId: doc._id, doc, segments: doc.segments.map((s) => s.toObject()), dirty: false, users: new Map() };
+    entry = {
+      dbId: doc._id,
+      doc,
+      segments: doc.segments.map(plain),
+      messages: (doc.messages || []).map(plain),
+      dirty: false,
+      users: new Map(),
+    };
     cache.set(code, entry);
   }
   return entry;
@@ -76,7 +89,7 @@ async function flush(code) {
   const entry = cache.get(code);
   if (!entry || !entry.dirty) return;
   entry.dirty = false;
-  await Room.updateOne({ _id: entry.dbId }, { segments: entry.segments });
+  await Room.updateOne({ _id: entry.dbId }, { segments: entry.segments, messages: entry.messages });
 }
 
 // Periodically save boards that changed, so a crash doesn't lose recent drawing
@@ -94,12 +107,18 @@ io.on('connection', (socket) => {
       const entry = await loadRoom(roomCode, socket.user.id);
       const role = await ensureMembership(entry, socket.user.id);
 
+      // The socket may have dropped while we were talking to the database
+      if (socket.disconnected) {
+        if (entry.users.size === 0) cache.delete(roomCode);
+        return;
+      }
+
       socket.join(roomCode);
       const color = COLORS[entry.users.size % COLORS.length];
       entry.users.set(socket.id, { name: socket.user.name, userId: socket.user.id, color, role });
       socket.role = role;
 
-      socket.emit('init', { segments: entry.segments, me: { id: socket.id, color, role } });
+      socket.emit('init', { segments: entry.segments, messages: entry.messages, me: { id: socket.id, color, role } });
       io.to(roomCode).emit('users', usersList(entry));
     } catch (err) {
       console.error('join-room error', err);
@@ -157,6 +176,27 @@ io.on('connection', (socket) => {
     io.to(roomCode).emit('redraw', []);
   });
 
+  // ---- Chat: any member (including viewers) can talk ----
+  socket.on('chat', (payload) => {
+    if (!roomCode) return;
+    const entry = cache.get(roomCode);
+    if (!entry) return;
+    const text = String((payload && payload.text) || '').trim().slice(0, 500);
+    if (!text) return;
+
+    // Simple rate limit: max 5 messages per 5 seconds per connection
+    const now = Date.now();
+    socket.chatTimes = (socket.chatTimes || []).filter((t) => now - t < 5000);
+    if (socket.chatTimes.length >= 5) return socket.emit('chat-error', 'You are sending messages too fast.');
+    socket.chatTimes.push(now);
+
+    const msg = { id: `${now}-${socket.id}`, userId: socket.user.id, name: socket.user.name, text, at: now };
+    entry.messages.push(msg);
+    if (entry.messages.length > MAX_MESSAGES) entry.messages = entry.messages.slice(-MAX_MESSAGES);
+    entry.dirty = true;
+    io.to(roomCode).emit('chat', msg);
+  });
+
   // Owner changes another member's role. targetUserId is the Mongo user id (stable),
   // not the socket id, so it keeps working across reconnects.
   socket.on('set-role', async ({ targetUserId, role }) => {
@@ -197,7 +237,19 @@ io.on('connection', (socket) => {
   });
 });
 
+// Any non-API GET returns the React app (so /?room=abc works)
+app.get(/^\/(?!api|socket\.io).*/, (req, res) => {
+  const index = path.join(clientDist, 'index.html');
+  if (!fs.existsSync(index)) {
+    return res.status(503).send('Frontend not built yet. Run "npm run build" (or use "npm run dev:client" during development).');
+  }
+  res.sendFile(index);
+});
+
 const PORT = process.env.PORT || 3000;
 connectDB().then(() => {
+  if (!fs.existsSync(path.join(clientDist, 'index.html'))) {
+    console.log('Note: frontend not built. Run "npm run build", or "npm run dev:client" for development.');
+  }
   server.listen(PORT, () => console.log(`SketchSpace running at http://localhost:${PORT}`));
 });

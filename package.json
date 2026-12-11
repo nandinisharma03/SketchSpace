@@ -1,11 +1,13 @@
 {
   "name": "sketchspace",
-  "version": "2.0.0",
-  "description": "Real-time collaborative whiteboard (Stage 2: auth)",
+  "version": "4.0.0",
+  "description": "Real-time collaborative whiteboard (React + TypeScript, Node, Socket.io, MongoDB)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client install && npm --prefix client run build"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
