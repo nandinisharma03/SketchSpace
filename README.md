@@ -5,7 +5,7 @@
 A real-time collaborative whiteboard. Create a room, share the link, and draw together with live cursors, chat and role-based access.
 
 **Live demo:** https://sketchspace-8gyj.onrender.com  
-**Screenshot / GIF:** _add a GIF of two browser windows drawing together_
+
 
 ## Features
 - Live drawing sync with colors, brush size, eraser, per-user undo and clear
